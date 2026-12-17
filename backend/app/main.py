@@ -1,13 +1,28 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.v1.auth import router as auth_router
+from app.api.v1.bookings import router as bookings_router
+from app.api.v1.events import router as events_router
 from app.core.config import settings
+from app.core.redis import close_redis, init_redis
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    await init_redis()
+    yield
+    await close_redis()
+
 
 app = FastAPI(
     title=f"{settings.app_name} API",
-    version="0.1.0",
+    version="0.2.0",
     description="High-Concurrency Event Ticketing & Flash-Sale Platform",
+    lifespan=lifespan,
 )
 
 app.add_middleware(
@@ -19,6 +34,8 @@ app.add_middleware(
 )
 
 app.include_router(auth_router, prefix="/api/v1")
+app.include_router(events_router, prefix="/api/v1")
+app.include_router(bookings_router, prefix="/api/v1")
 
 
 @app.get("/health", tags=["Health"])

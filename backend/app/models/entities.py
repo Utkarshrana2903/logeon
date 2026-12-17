@@ -151,6 +151,7 @@ class Booking(Base):
     currency: Mapped[str] = mapped_column(
         String(3), default="INR", server_default="INR", nullable=False
     )
+    held_seat_ids: Mapped[list[str]] = mapped_column(JSONB, default=list, nullable=False)
     payment_provider_ref: Mapped[str | None] = mapped_column(String(128), nullable=True)
     idempotency_key: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

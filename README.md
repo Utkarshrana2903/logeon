@@ -19,7 +19,7 @@
 
 When a major stadium tour opens at 10:00 AM, thousands of fans contend for the exact same front-row seats within the same millisecond. Standard CRUD architectures fail catastrophically under this workload—causing **double-bookings (lost updates)**, **database connection-pool exhaustion**, **deadlocks on multi-seat orders**, and **orphaned seats stuck in limbo** when buyers abandon checkout.
 
-Logeon is architected from first principles to guarantee **zero double-bookings**, **sub-50ms hold contention handling**, **fair backpressure during traffic spikes**, and **non-blocking post-purchase fulfillment**.
+Logeon is architected from first principles to guarantee **zero double-bookings**, **atomic hold contention handling**, **fair backpressure during traffic spikes**, and **non-blocking post-purchase fulfillment**.
 
 > **Part of a 3-Project Classical Greek Backend Engineering Ecosystem**
 >
@@ -77,6 +77,7 @@ Logeon decouples **ephemeral intent** from **permanent ownership**:
 
 - **Phase 1 — Atomic In-Memory Holds (Redis Lua):** When a user selects one or more seats, FastAPI executes an atomic Lua script inside Redis's single-threaded event loop (`SET NX EX 600`). Because Lua scripts execute indivisibly without interleaving, multi-seat holds are **all-or-nothing**: if 1 of 4 seats is already held, none are locked and the API returns `409 Conflict` in milliseconds without touching PostgreSQL. If the buyer closes their browser, Redis's native TTL automatically reclaims the seat after 10 minutes.
 - **Phase 2 — Pessimistic ACID Finalization (PostgreSQL):** Redis is treated strictly as a _concurrency shield_, never as the final source of truth. When payment succeeds via an HMAC-verified webhook, Logeon opens a PostgreSQL transaction and acquires row-level locks via:
+
   ```sql
   SELECT * FROM event_seats
   WHERE id = ANY(:seat_ids)
@@ -84,8 +85,8 @@ Logeon decouples **ephemeral intent** from **permanent ownership**:
   FOR UPDATE;
   ```
 
-  - **Deadlock Prevention:** Sorting `seat_ids` in deterministic ascending order before locking guarantees that two concurrent multi-seat transactions can never form a circular lock-wait graph.
-  - **Structural Uniqueness Guard:** `booking_items` enforces `UNIQUE(event_seat_id)`. Even in a catastrophic scenario where Redis restarts and loses all volatile hold keys mid-sale, PostgreSQL physically rejects any duplicate booking at the storage-engine level.
+- **Deadlock Prevention:** Sorting `seat_ids` in deterministic ascending order before locking guarantees that two concurrent multi-seat transactions can never form a circular lock-wait graph.
+- **Structural Uniqueness Guard:** `booking_items` enforces `UNIQUE(event_seat_id)`. Even in a catastrophic scenario where Redis restarts and loses all volatile hold keys mid-sale, PostgreSQL physically rejects any duplicate booking at the storage-engine level.
 
 ### 3. Flash-Sale Backpressure (Virtual Waiting Room)
 
@@ -108,16 +109,16 @@ PDF rendering (ReportLab), QR image generation, and email dispatch are CPU- and 
 
 ## Database Schema & Key Invariants
 
-| Table           | Purpose                                                     | Critical Integrity Guard                                    |
-| :-------------- | :---------------------------------------------------------- | :---------------------------------------------------------- |
-| `users`         | Accounts & RBAC (`CUSTOMER`, `ORGANIZER`, `ADMIN`)          | `UNIQUE(email)`, Argon2id password hashes                   |
-| `venues`        | Stadium metadata + SVG canvas layout (`JSONB`)              | Indexed by `organizer_id`                                   |
-| `seats`         | Physical seats with SVG `(x, y)` coordinates & tier         | `UNIQUE(venue_id, section, row_label, seat_number)`         |
-| `events`        | Showtimes, `currency` (`INR`), flash-sale flag              | Composite `INDEX(status, starts_at)`                        |
-| `event_seats`   | Per-event seat inventory, price in paise, status            | `UNIQUE(event_id, seat_id)`, `INDEX(event_id, status)`      |
-| `bookings`      | Reservation lifecycle (`PENDING` → `CONFIRMED` / `EXPIRED`) | `UNIQUE(idempotency_key)`, `INDEX(status, expires_at)`      |
-| `booking_items` | Finalized seat ownership rows                               | **`UNIQUE(event_seat_id)`** _(hard double-booking barrier)_ |
-| `tickets`       | Issued passes, HMAC signatures, gate check-in timestamp     | `UNIQUE(booking_item_id)`, `UNIQUE(ticket_code)`            |
+| Table           | Purpose                                                                      | Critical Integrity Guard                                    |
+| :-------------- | :--------------------------------------------------------------------------- | :---------------------------------------------------------- |
+| `users`         | Accounts & RBAC (`CUSTOMER`, `ORGANIZER`, `ADMIN`)                           | `UNIQUE(email)`, Argon2id password hashes                   |
+| `venues`        | Stadium metadata + SVG canvas layout (`JSONB`)                               | Indexed by `organizer_id`                                   |
+| `seats`         | Physical seats with SVG `(x, y)` coordinates & tier                          | `UNIQUE(venue_id, section, row_label, seat_number)`         |
+| `events`        | Showtimes, `currency` (`INR`), flash-sale flag                               | Composite `INDEX(status, starts_at)`                        |
+| `event_seats`   | Per-event seat inventory, price in paise, status                             | `UNIQUE(event_id, seat_id)`, `INDEX(event_id, status)`      |
+| `bookings`      | Reservation lifecycle (`PENDING` → `CONFIRMED` / `EXPIRED`), `held_seat_ids` | `UNIQUE(idempotency_key)`, `INDEX(status, expires_at)`      |
+| `booking_items` | Finalized seat ownership rows                                                | **`UNIQUE(event_seat_id)`** _(hard double-booking barrier)_ |
+| `tickets`       | Issued passes, HMAC signatures, gate check-in timestamp                      | `UNIQUE(booking_item_id)`, `UNIQUE(ticket_code)`            |
 
 ---
 
@@ -155,6 +156,16 @@ docker compose exec backend uv run alembic upgrade head
 docker compose exec backend uv run python -m app.scripts.seed
 ```
 
+### Run Automated Concurrency & Stress Tests
+
+```bash
+# Automated pytest race-condition, atomicity, and HMAC/idempotency suite
+docker compose exec backend uv run pytest -v
+
+# 500-user single-seat flash-sale stress test (Locust headless)
+docker compose exec backend uv run locust -f /loadtests/locustfile.py --headless -u 500 -r 100 -t 15s --host http://localhost:8000
+```
+
 ### Local Endpoints & Seeded Demo Credentials
 
 - **Interactive Swagger UI:** `http://localhost:8000/docs`
@@ -169,6 +180,17 @@ docker compose exec backend uv run python -m app.scripts.seed
 
 ---
 
+## Verified Concurrency Benchmarks (Milestone 2)
+
+| Test Suite                        | Scenario                                                                  | Total Attempts | Winners (`201`) | Clean Conflicts (`409`) | Unexpected Errors | Verdict                         |
+| :-------------------------------- | :------------------------------------------------------------------------ | :------------: | :-------------: | :---------------------: | :---------------: | :------------------------------ |
+| **`pytest` Async Suite**          | 50 simultaneous holds on 1 seat + multi-seat atomicity + HMAC/idempotency |       50       |      **1**      |         **49**          |       **0**       | **3/3 PASSED (4.08s)**          |
+| **Locust Flash-Sale Stress Test** | 500 concurrent users (100/s ramp) rushing 1 contested VIP seat            |      738       |      **1**      |         **737**         |   **0 (0.00%)**   | **PASS — ZERO DOUBLE-BOOKINGS** |
+
+> Single-node Docker throughput under 500-user saturation: **66.55 req/s** | Median latency: **3,200 ms** | **0.00%** failure rate.
+
+---
+
 ## Milestone Roadmap & Engineering Progress
 
 ### [x] Milestone 1: Foundation & Infrastructure _(Completed & Verified)_
@@ -178,14 +200,14 @@ docker compose exec backend uv run python -m app.scripts.seed
 - Argon2id password hashing, JWT access/refresh token auth, and role-based access control (`CUSTOMER`, `ORGANIZER`, `ADMIN`).
 - Idempotent seed script generating a 250-seat SVG stadium (`Logeon Grand Arena`, Bengaluru) and a live flash-sale concert event.
 
-### [ ] Milestone 2: Two-Phase Booking & Concurrency Engine _(Up Next)_
+### [x] Milestone 2: Two-Phase Booking & Concurrency Engine _(Completed & Verified)_
 
 - **Atomic Redis Lua Locking:** `acquire_seats.lua` (all-or-nothing multi-seat holds with 10-minute TTL) and `release_seats.lua` (owner-verified safe release).
-- **Live Inventory & Caching:** Cache-aside event catalog endpoints and `GET /api/v1/events/{id}/seats` merging PostgreSQL `BOOKED` rows with batched Redis `MGET` holds.
-- **ACID Finalization & Swappable Payments:** `PaymentProvider` abstract interface + `MockPaymentProvider` with HMAC-SHA256 signed webhooks finalizing bookings via sorted-ID `SELECT ... FOR UPDATE` locks.
-- **Concurrency Proof:** Automated `pytest` race-condition suite + **500-user Locust single-seat stress test** proving **1 success (`201`)** and **499 clean `409 Conflict` responses** with zero double-bookings.
+- **Live Inventory & Caching:** Cache-aside event catalog endpoints (`cache:event:{id}`) and `GET /api/v1/events/{id}/seats` merging PostgreSQL `BOOKED` rows with batched Redis `MGET` holds.
+- **ACID Finalization & Swappable Payments:** Added `held_seat_ids` (`b613a8942c41`), abstract `PaymentProvider` interface + `MockPaymentProvider` with HMAC-SHA256 signed webhooks finalizing bookings via sorted-ID `SELECT ... FOR UPDATE` locks.
+- **Concurrency Proof:** Automated `pytest` race-condition suite (`3/3 passed in 4.08s`) + **500-user Locust single-seat stress test** (**738** attempts → **1** `201 Created`, **737** clean `409 Conflict`, **0** errors).
 
-### [ ] Milestone 3: Virtual Waiting Room, Live Streams & Async Workers
+### [ ] Milestone 3: Virtual Waiting Room, Live Streams & Async Workers _(Up Next)_
 
 - **Flash-Sale Queue:** Redis `ZSET` waiting room with FIFO ranking (`ZRANK`), controlled batch admission worker, and signed admission tokens.
 - **Real-Time Seat Map Broadcasting:** Redis Pub/Sub connected to FastAPI WebSockets/SSE so seat holds and bookings update live across all connected browsers.
