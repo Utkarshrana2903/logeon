@@ -182,11 +182,12 @@ docker compose exec backend uv run locust -f /loadtests/locustfile.py --headless
 
 ## Verified Concurrency & Integration Benchmarks (Milestones 2 & 3)
 
-| Test Suite                                                                 | Scenario                                                                                                                                         |     Total Attempts      | Winners (`201`) | Clean Conflicts (`409`) | Unexpected Errors | Verdict                         |
-| :------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------- | :---------------------: | :-------------: | :---------------------: | :---------------: | :------------------------------ |
-| **`pytest` Full Async Suite**                                              | 50-user seat race, multi-seat atomicity, HMAC/idempotency, ZSET waiting room, live SSE stream, Celery PDF/QR + gate replay guard, Organizer RBAC |           50+           |      **1**      |         **49**          |       **0**       | **7/7 PASSED (5.78s)**          |
-| **Locust Flash-Sale Stress Test**                                          | 500 concurrent users (100/s ramp) rushing 1 contested VIP seat                                                                                   |           738           |      **1**      |         **737**         |   **0 (0.00%)**   | **PASS — ZERO DOUBLE-BOOKINGS** |
-| > Single-node Docker throughput under 500-user saturation: **66.55 req/s** | Median latency: **3,200 ms**                                                                                                                     | **0.00%** failure rate. |
+| Test Suite                        | Scenario                                                                                                                                         | Total Attempts | Winners (`201`) | Clean Conflicts (`409`) | Unexpected Errors | Verdict                         |
+| :-------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------- | :------------: | :-------------: | :---------------------: | :---------------: | :------------------------------ |
+| **`pytest` Full Async Suite**     | 50-user seat race, multi-seat atomicity, HMAC/idempotency, ZSET waiting room, live SSE stream, Celery PDF/QR + gate replay guard, Organizer RBAC |      50+       |      **1**      |         **49**          |       **0**       | **7/7 PASSED (5.78s)**          |
+| **Locust Flash-Sale Stress Test** | 500 concurrent users (100/s ramp) rushing 1 contested VIP seat                                                                                   |      738       |      **1**      |         **737**         |   **0 (0.00%)**   | **PASS — ZERO DOUBLE-BOOKINGS** |
+
+> Single-node Docker throughput under 500-user saturation: **66.55 req/s** | Median latency: **3,200 ms** | **0.00%** failure rate.
 
 ---
 
