@@ -7,6 +7,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.v1.auth import router as auth_router
 from app.api.v1.bookings import router as bookings_router
 from app.api.v1.events import router as events_router
+from app.api.v1.organizer import router as organizer_router
+from app.api.v1.queue import router as queue_router
+from app.api.v1.stream import router as stream_router
+from app.api.v1.tickets import router as tickets_router
 from app.core.config import settings
 from app.core.redis import close_redis, init_redis
 
@@ -20,7 +24,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(
     title=f"{settings.app_name} API",
-    version="0.2.0",
+    version="0.3.0",
     description="High-Concurrency Event Ticketing & Flash-Sale Platform",
     lifespan=lifespan,
 )
@@ -36,6 +40,10 @@ app.add_middleware(
 app.include_router(auth_router, prefix="/api/v1")
 app.include_router(events_router, prefix="/api/v1")
 app.include_router(bookings_router, prefix="/api/v1")
+app.include_router(queue_router, prefix="/api/v1")
+app.include_router(stream_router, prefix="/api/v1")
+app.include_router(tickets_router, prefix="/api/v1")
+app.include_router(organizer_router, prefix="/api/v1")
 
 
 @app.get("/health", tags=["Health"])

@@ -83,7 +83,7 @@ services:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
-    command: uv run celery -A app.workers.celery_app worker --loglevel=info
+    command: uv run celery -A app.workers.celery_app worker -B --schedule=/tmp/celerybeat-schedule --loglevel=info
 
 volumes:
   postgres_data:

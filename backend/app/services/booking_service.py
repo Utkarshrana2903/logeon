@@ -16,6 +16,7 @@ from app.core.redis import (
 )
 from app.models.entities import Booking, BookingItem, Event, EventSeat
 from app.models.enums import BookingStatus, EventSeatStatus
+from app.workers.tasks import generate_tickets_for_booking
 
 
 def _hold_key(event_id: UUID, event_seat_id: UUID) -> str:
@@ -244,5 +245,8 @@ async def finalize_booking_on_payment(
     release_script = get_release_seats_script()
     await release_script(keys=keys, args=[owner])
     await _publish_seat_delta(booking.event_id, booking.held_seat_ids, "BOOKED")
+
+    # 6. Offload HMAC QR signing, PDF rendering, and email dispatch to RabbitMQ + Celery
+    generate_tickets_for_booking.delay(str(booking.id))
 
     return booking

@@ -1,4 +1,4 @@
-# Python
+    # Python
 __pycache__/
 *.py[cod]
 .venv/
@@ -19,3 +19,5 @@ frontend/.next/
 Thumbs.db
 .vscode/
 .idea/
+# Generated Ticket PDFs
+backend/generated_tickets/

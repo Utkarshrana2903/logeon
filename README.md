@@ -180,14 +180,13 @@ docker compose exec backend uv run locust -f /loadtests/locustfile.py --headless
 
 ---
 
-## Verified Concurrency Benchmarks (Milestone 2)
+## Verified Concurrency & Integration Benchmarks (Milestones 2 & 3)
 
-| Test Suite                        | Scenario                                                                  | Total Attempts | Winners (`201`) | Clean Conflicts (`409`) | Unexpected Errors | Verdict                         |
-| :-------------------------------- | :------------------------------------------------------------------------ | :------------: | :-------------: | :---------------------: | :---------------: | :------------------------------ |
-| **`pytest` Async Suite**          | 50 simultaneous holds on 1 seat + multi-seat atomicity + HMAC/idempotency |       50       |      **1**      |         **49**          |       **0**       | **3/3 PASSED (4.08s)**          |
-| **Locust Flash-Sale Stress Test** | 500 concurrent users (100/s ramp) rushing 1 contested VIP seat            |      738       |      **1**      |         **737**         |   **0 (0.00%)**   | **PASS — ZERO DOUBLE-BOOKINGS** |
-
-> Single-node Docker throughput under 500-user saturation: **66.55 req/s** | Median latency: **3,200 ms** | **0.00%** failure rate.
+| Test Suite                                                                 | Scenario                                                                                                                                         |     Total Attempts      | Winners (`201`) | Clean Conflicts (`409`) | Unexpected Errors | Verdict                         |
+| :------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------- | :---------------------: | :-------------: | :---------------------: | :---------------: | :------------------------------ |
+| **`pytest` Full Async Suite**                                              | 50-user seat race, multi-seat atomicity, HMAC/idempotency, ZSET waiting room, live SSE stream, Celery PDF/QR + gate replay guard, Organizer RBAC |           50+           |      **1**      |         **49**          |       **0**       | **7/7 PASSED (5.78s)**          |
+| **Locust Flash-Sale Stress Test**                                          | 500 concurrent users (100/s ramp) rushing 1 contested VIP seat                                                                                   |           738           |      **1**      |         **737**         |   **0 (0.00%)**   | **PASS — ZERO DOUBLE-BOOKINGS** |
+| > Single-node Docker throughput under 500-user saturation: **66.55 req/s** | Median latency: **3,200 ms**                                                                                                                     | **0.00%** failure rate. |
 
 ---
 
@@ -207,12 +206,12 @@ docker compose exec backend uv run locust -f /loadtests/locustfile.py --headless
 - **ACID Finalization & Swappable Payments:** Added `held_seat_ids` (`b613a8942c41`), abstract `PaymentProvider` interface + `MockPaymentProvider` with HMAC-SHA256 signed webhooks finalizing bookings via sorted-ID `SELECT ... FOR UPDATE` locks.
 - **Concurrency Proof:** Automated `pytest` race-condition suite (`3/3 passed in 4.08s`) + **500-user Locust single-seat stress test** (**738** attempts → **1** `201 Created`, **737** clean `409 Conflict`, **0** errors).
 
-### [ ] Milestone 3: Virtual Waiting Room, Live Streams & Async Workers _(Up Next)_
+### [x] Milestone 3: Virtual Waiting Room, Live Streams & Async Workers _(Completed & Verified)_
 
-- **Flash-Sale Queue:** Redis `ZSET` waiting room with FIFO ranking (`ZRANK`), controlled batch admission worker, and signed admission tokens.
-- **Real-Time Seat Map Broadcasting:** Redis Pub/Sub connected to FastAPI WebSockets/SSE so seat holds and bookings update live across all connected browsers.
-- **Async Fulfillment Pipeline:** RabbitMQ + Celery workers generating HMAC-SHA256 signed QR codes, ReportLab PDF tickets, confirmation emails, and a periodic reconciliation job reclaiming stale `PENDING` bookings.
-- **Gate Scanner API:** Cryptographic QR verification endpoint with atomic `checked_in_at` replay protection.
+- **Flash-Sale Queue:** Redis `ZSET` waiting room (`POST /queue/join`, `GET /queue/status`) with FIFO ranking (`ZRANK`), Celery Beat 5-second batch admission, and 15-minute `adm_` tokens.
+- **Real-Time Seat Map Broadcasting:** Redis Pub/Sub connected to FastAPI SSE (`GET /events/{id}/stream`) and WebSockets (`WS /events/{id}/ws`) for live `HELD` / `AVAILABLE` / `BOOKED` deltas.
+- **Async Fulfillment & Reconciliation:** RabbitMQ + Celery workers generating `LGN-` ticket codes, HMAC-SHA256 QR payloads, ReportLab A5 PDF passes (`GET /tickets/{id}/pdf`), and a 60-second Beat job expiring stale `PENDING` holds.
+- **Gate Scanner & Organizer Analytics:** RBAC-protected `POST /tickets/verify` (stateless HMAC check + `SELECT ... FOR UPDATE` single-use replay guard) and `GET /organizer/events/{id}/metrics` (live INR revenue, tier occupancy, queue depth).
 
 ### [ ] Milestone 4: Polished Next.js Frontend
 
