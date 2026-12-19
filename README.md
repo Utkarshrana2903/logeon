@@ -8,7 +8,7 @@
   <img src="https://img.shields.io/badge/PostgreSQL-16%20ACID-4169E1?style=for-the-badge&logo=postgresql&logoColor=white" alt="PostgreSQL 16" />
   <img src="https://img.shields.io/badge/Redis-7%20Lua%20Locks-DC382D?style=for-the-badge&logo=redis&logoColor=white" alt="Redis 7" />
   <img src="https://img.shields.io/badge/RabbitMQ%20%2B%20Celery-Async%20Workers-FF6600?style=for-the-badge&logo=rabbitmq&logoColor=white" alt="RabbitMQ and Celery" />
-  <img src="https://img.shields.io/badge/Next.js-App%20Router-000000?style=for-the-badge&logo=nextdotjs&logoColor=white" alt="Next.js" />
+  <img src="https://img.shields.io/badge/Next.js%2016-App%20Router-000000?style=for-the-badge&logo=nextdotjs&logoColor=white" alt="Next.js 16" />
 </p>
 
 ---
@@ -34,33 +34,34 @@ Logeon is architected from first principles to guarantee **zero double-bookings*
 ## Systems Architecture
 
 ```text
-                              ┌─────────────────────────────────────────┐
-                              │     Next.js Frontend (App Router)       │
-                              │  Waiting Room • Live SVG Map • Scanner  │
-                              └───────────────────┬─────────────────────┘
-                                                  │ REST + WebSocket / SSE
-                                                  ▼
-                              ┌─────────────────────────────────────────┐
-                              │        FastAPI Async ASGI Server        │
-                              │   Argon2 + JWT RBAC • Pydantic v2       │
-                              └───┬───────────────┬─────────────────┬───┘
-                                  │               │                 │
-         Phase 1 (Fast Locks,     │               │ Phase 2 (ACID   │ Async Fulfillment
-         Queue, Cache, Pub/Sub)   │               │ Finalization)   │ (Decoupled I/O)
-                                  ▼               ▼                 ▼
-                    ┌──────────────────┐  ┌───────────────┐  ┌──────────────┐
-                    │     Redis 7      │  │ PostgreSQL 16 │  │   RabbitMQ   │
-                    │                  │  │               │  │              │
-                    │ • Lua Seat Holds │  │ • FOR UPDATE  │  │ • Ticket PDF │
-                    │ • ZSET Queue     │  │   (sorted ID) │  │ • HMAC QR    │
-                    │ • Catalog Cache  │  │ • UNIQUE Seat │  │ • Emails     │
-                    │ • Pub/Sub Fanout │  │   Constraint  │  │ • Reconcile  │
-                    └──────────────────┘  └───────┬───────┘  └──────┬───────┘
-                                                  │                 │
-                                                  │                 ▼
-                                                  │          ┌──────────────┐
-                                                  └─────────►│Celery Workers│
-                                                             └──────────────┘
+                              ┌──────────────────────────────────────────────┐
+                              │       Next.js 16 Frontend (App Router)       │
+                              │ Box Office • Queue • Live SVG Map • Scanner  │
+                              └─────────────────────┬────────────────────────┘
+                                                    │ REST + SSE / WebSocket
+                                                    ▼
+                              ┌──────────────────────────────────────────────┐
+                              │          FastAPI Async ASGI Server           │
+                              │     Argon2id + JWT RBAC • Pydantic v2        │
+                              └───┬─────────────────┬────────────────────┬───┘
+                                  │                 │                    │
+         Phase 1 (Fast Locks,     │                 │ Phase 2 (ACID      │ Async Fulfillment
+         Queue, Cache, Pub/Sub)   │                 │ Finalization)      │ (Decoupled I/O)
+                                  ▼                 ▼                    ▼
+                    ┌──────────────────┐   ┌───────────────┐    ┌──────────────┐
+                    │     Redis 7      │   │ PostgreSQL 16 │    │   RabbitMQ   │
+                    │                  │   │               │    │              │
+                    │ • Lua Seat Holds │   │ • FOR UPDATE  │    │ • Ticket PDF │
+                    │ • ZSET Queue     │   │   (sorted ID) │    │ • HMAC QR    │
+                    │ • Catalog Cache  │   │ • UNIQUE Seat │    │ • Emails     │
+                    │ • Pub/Sub Fanout │   │   Constraint  │    │ • Reconcile  │
+                    └──────────────────┘   └───────┬───────┘    └──────┬───────┘
+                                                   │                   │
+                                                   │                   ▼
+                                                   │            ┌──────────────┐
+                                                   └───────────►│Celery Workers│
+                                                                │  + Beat      │
+                                                                └──────────────┘
 ```
 
 ---
@@ -90,7 +91,7 @@ Logeon decouples **ephemeral intent** from **permanent ownership**:
 
 ### 3. Flash-Sale Backpressure (Virtual Waiting Room)
 
-Rather than letting 10,000 simultaneous drop-day requests hammer the seat-map endpoint, flash-sale events route users into a **Redis Sorted Set (`ZSET`)** keyed by arrival timestamp (`score = epoch_ms`). A background admission controller pops batches at a safe, configurable rate and issues short-lived signed admission tokens (`admitted:{event_id}:{user_id}`). Users see their live FIFO rank (`ZRANK`) and ETA without overloading the API.
+Rather than letting 10,000 simultaneous drop-day requests hammer the seat-map endpoint, flash-sale events route users into a **Redis Sorted Set (`ZSET`)** keyed by arrival timestamp (`score = epoch_ms`). A Celery Beat admission controller pops batches every 5 seconds at a safe, configurable rate and issues 15-minute signed admission tokens (`admitted:{event_id}:{user_id}`). Users see their live FIFO rank (`ZRANK`) and ETA without overloading the API.
 
 ### 4. Exact Financial Arithmetic (INR in Integer Paise)
 
@@ -99,7 +100,7 @@ Floating-point IEEE-754 types (`float` / `DOUBLE PRECISION`) introduce binary ro
 ### 5. Idempotency & Stateless Cryptographic Verification
 
 - **Idempotent Webhooks:** Payment webhooks carry an `idempotency_key` backed by a `UNIQUE` index on `bookings`, ensuring network retries never double-confirm seats or trigger duplicate ticket jobs.
-- **Tamper-Proof Gate Passes:** Instead of storing opaque random strings, each digital ticket embeds an **HMAC-SHA256 signature** computed over `(ticket_id, event_id, seat_id)` using a server-side secret, paired with an atomic `checked_in_at` update at the gate to block ticket cloning and replay scans.
+- **1-Per-Seat Tamper-Proof Gate Passes:** Each confirmed seat produces an individual digital pass (`LGN-` ticket code) embedding an **HMAC-SHA256 signature** computed over `(ticket_id, event_id, event_seat_id)` using a server-side secret. This enables independent gate arrival, single-seat transfers, stateless forgery rejection (`401 Unauthorized`), and atomic `SELECT ... FOR UPDATE` check-in locking (`409 Conflict` on replay scans).
 
 ### 6. Decoupled Asynchronous Post-Booking Pipeline
 
@@ -124,42 +125,60 @@ PDF rendering (ReportLab), QR image generation, and email dispatch are CPU- and 
 
 ## Tech Stack
 
-| Layer                    | Technologies                                                                       |
-| :----------------------- | :--------------------------------------------------------------------------------- |
-| **Backend API**          | Python 3.12, FastAPI (Async ASGI), Uvicorn, Pydantic v2, `uv`, Ruff, Mypy          |
-| **Primary Database**     | PostgreSQL 16 + `asyncpg`, SQLAlchemy 2.0 (Async), Alembic                         |
-| **Locks, Queue & Cache** | Redis 7 (`redis.asyncio`) + Atomic Lua Scripts + Redis Pub/Sub                     |
-| **Messaging & Workers**  | RabbitMQ 3.13 + Celery                                                             |
-| **Security**             | Argon2id (`argon2-cffi`), PyJWT (Access/Refresh tokens), HMAC-SHA256               |
-| **Frontend**             | Next.js (App Router), TypeScript, Tailwind CSS, shadcn/ui, Zustand, TanStack Query |
-| **Testing & Load**       | `pytest`, `pytest-asyncio`, `httpx`, `testcontainers-python`, Locust               |
-| **Infrastructure**       | Docker, Docker Compose (isolated `/opt/venv` container builds)                     |
+| Layer                    | Technologies                                                                                               |
+| :----------------------- | :--------------------------------------------------------------------------------------------------------- |
+| **Backend API**          | Python 3.12, FastAPI (Async ASGI), Uvicorn, Pydantic v2, `uv`, Ruff, Mypy                                  |
+| **Primary Database**     | PostgreSQL 16 + `asyncpg`, SQLAlchemy 2.0 (Async), Alembic                                                 |
+| **Locks, Queue & Cache** | Redis 7 (`redis.asyncio`) + Atomic Lua Scripts + Redis Pub/Sub                                             |
+| **Messaging & Workers**  | RabbitMQ 3.13 + Celery (Workers + Beat) + ReportLab (A5 PDF generation)                                    |
+| **Security**             | Argon2id (`argon2-cffi`), PyJWT (Access/Refresh tokens), HMAC-SHA256                                       |
+| **Frontend**             | Next.js 16 (App Router), TypeScript, Tailwind CSS, TanStack Query, Zustand, `lucide-react`, `qrcode.react` |
+| **Testing & Load**       | `pytest`, `pytest-asyncio`, `httpx`, `testcontainers-python`, Locust                                       |
+| **Infrastructure**       | Docker, Docker Compose (isolated `/opt/venv` container builds)                                             |
 
 ---
 
-## Quick Start (One-Command Local Stack)
+## Quick Start (Local Full-Stack Setup)
 
 ### Prerequisites
 
 - Docker Desktop (with Docker Compose v2)
+- Node.js 20+ (for the Next.js 16 frontend)
 
-### Boot, Migrate & Seed
+### 1. Boot, Migrate & Seed the Backend Stack
 
 ```bash
-# 1. Build and start PostgreSQL, Redis, RabbitMQ, FastAPI, and Celery
+# Build and start PostgreSQL, Redis, RabbitMQ, FastAPI, and Celery (Worker + Beat)
 docker compose up --build -d
 
-# 2. Apply all Alembic database migrations
+# Apply all Alembic database migrations
 docker compose exec backend uv run alembic upgrade head
 
-# 3. Seed Logeon Grand Arena (Bengaluru — 250 SVG-positioned seats in INR) & live flash-sale event
+# Seed Logeon Grand Arena (Bengaluru — 250 SVG-positioned seats in INR) & live flash-sale event
 docker compose exec backend uv run python -m app.scripts.seed
 ```
 
-### Run Automated Concurrency & Stress Tests
+### 2. Run the Next.js 16 Frontend
 
 ```bash
-# Automated pytest race-condition, atomicity, and HMAC/idempotency suite
+cd frontend
+
+# Configure local backend API URLs
+cat << 'EOF' > .env.local
+NEXT_PUBLIC_API_URL=http://localhost:8000/api/v1
+NEXT_PUBLIC_BACKEND_ORIGIN=http://localhost:8000
+EOF
+
+npm install
+npm run dev
+```
+
+Open **`http://localhost:3000`** and use the **Fan demo** / **Organizer demo** switcher in the top navbar to explore both the buyer flow (Waiting Room → 2-Tab Live SSE Arena → Perforated QR/PDF Passes) and the Organizer Command Center + Gate QR Verifier.
+
+### 3. Run Automated Concurrency & Stress Tests
+
+```bash
+# Automated pytest race-condition, atomicity, SSE, Celery PDF/QR, and RBAC suite
 docker compose exec backend uv run pytest -v
 
 # 500-user single-seat flash-sale stress test (Locust headless)
@@ -168,6 +187,7 @@ docker compose exec backend uv run locust -f /loadtests/locustfile.py --headless
 
 ### Local Endpoints & Seeded Demo Credentials
 
+- **Web Application (Next.js 16):** `http://localhost:3000`
 - **Interactive Swagger UI:** `http://localhost:8000/docs`
 - **Health Check:** `http://localhost:8000/health`
 - **RabbitMQ Management UI:** `http://localhost:15672` (`logeon` / `logeon_dev_password`)
@@ -214,14 +234,14 @@ docker compose exec backend uv run locust -f /loadtests/locustfile.py --headless
 - **Async Fulfillment & Reconciliation:** RabbitMQ + Celery workers generating `LGN-` ticket codes, HMAC-SHA256 QR payloads, ReportLab A5 PDF passes (`GET /tickets/{id}/pdf`), and a 60-second Beat job expiring stale `PENDING` holds.
 - **Gate Scanner & Organizer Analytics:** RBAC-protected `POST /tickets/verify` (stateless HMAC check + `SELECT ... FOR UPDATE` single-use replay guard) and `GET /organizer/events/{id}/metrics` (live INR revenue, tier occupancy, queue depth).
 
-### [ ] Milestone 4: Polished Next.js Frontend
+### [x] Milestone 4: Polished Next.js 16 Frontend _(Completed & Verified)_
 
-- Dark-slate **Next.js (App Router) + Tailwind + shadcn/ui** consumer and organizer web application.
-- **Virtual Waiting Room** with live queue position, ETA, and automatic seat-map redirect.
-- **Interactive Zoomable SVG Stadium Seat Map** with color-coded tiers, live WebSocket/SSE seat state transitions, and a server-synced 10-minute checkout countdown timer.
-- **Digital Ticket Pass**, **Organizer Analytics Dashboard**, and **Mobile QR Gate Scanner**.
+- **Acoustic-Dark Design System & Box Office (`/`):** Bespoke 3-step dark elevation ladder (`#0B0E14` → `#131823` → `#1C2333`), `1px` hairlines, `Instrument Sans` / `Instrument Serif` / `Geist` / `JetBrains Mono` (`tabular-nums`) typography, editorial concert poster plates, live seat-availability bars, and a 1-click **Fan / Organizer** demo role switcher alongside full Login/Register auth.
+- **Flash-Sale Virtual Waiting Room (`/events/[id]/queue`):** Live FIFO queue rank (`ZRANK`), queue depth, ETA, progress bar, and automatic redirect into the arena upon Celery Beat admission.
+- **Architectural 250-Seat Live SVG Arena & Checkout (`/events/[id]`):** Zoomable SVG stadium rendered from PostgreSQL `(x_coord, y_coord)` coordinates beneath a curved proscenium stage canopy and tier zone bands (`Floor VIP`, `Lower Bowl`, `Upper Balcony`), live SSE synchronization across open browser tabs with seat change-ring flashes, a server-synced 10-minute `MM:SS` hold countdown, and one-click HMAC-signed mock payment confirmation.
+- **Perforated Digital Passes & Organizer Command Center (`/bookings/[id]`, `/passes`, `/organizer`):** 1-per-seat perforated ticket stubs with punch notches, collapsible HMAC-SHA256 proof, Bearer-authenticated ReportLab PDF downloads, a persistent **My passes** wallet, 5-second live INR revenue & tier occupancy telemetry, manual batch admit, and an interactive Gate QR Verifier validating `200 OK`, `409 Replay`, and `401 Forged` responses.
 
-### [ ] Milestone 5: Load Benchmarks, Observability & Portfolio Polish
+### [ ] Milestone 5: Production Polish, Observability & Portfolio Wrap-Up _(Up Next)_
 
-- Full end-to-end Locust flash-sale spike benchmarks (p50/p95/p99 latency, throughput RPS, conflict rate) documented directly in this README.
-- Structured JSON logging (`structlog`), CI checks (Ruff, Mypy, pytest), and clean architecture documentation ready for **Project 3 (Trapeza)** payment integration.
+- Authenticated backend order history (`GET /api/v1/bookings/me`) replacing local-only pass storage, floating toast notifications, and one-command Dockerized frontend (`frontend/Dockerfile`).
+- Structured JSON logging (`structlog`), GitHub Actions CI pipeline (Ruff, Mypy, `pytest` against live service containers, and Next.js production build), and final end-to-end Locust flash-sale benchmarks with UI screenshots/GIFs ready for **Project 3 (Trapeza)** payment integration.
