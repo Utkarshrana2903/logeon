@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.deps import get_current_user
-from app.models.entities import Booking, User
+from app.models.entities import Booking, Event, User, Venue
 from app.models.enums import BookingStatus
 from app.schemas.bookings import (
     BookingResponse,
@@ -22,6 +22,41 @@ from app.services.booking_service import (
 from app.services.payment_adapter import PaymentProvider, get_payment_provider
 
 router = APIRouter(tags=["Bookings & Payments"])
+
+
+@router.get("/bookings/me")
+async def list_my_bookings(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> list[dict[str, object]]:
+    stmt = (
+        select(Booking, Event, Venue)
+        .join(Event, Booking.event_id == Event.id)
+        .join(Venue, Event.venue_id == Venue.id)
+        .where(Booking.user_id == current_user.id)
+        .order_by(Booking.created_at.desc())
+        .limit(30)
+    )
+    rows = (await db.execute(stmt)).all()
+    return [
+        {
+            "booking_id": str(b.id),
+            "event_id": str(b.event_id),
+            "event_title": ev.title,
+            "category": ev.category,
+            "poster_url": ev.poster_url,
+            "format_label": ev.format_label,
+            "venue_name": venue.name,
+            "city": venue.city,
+            "starts_at": ev.starts_at.isoformat(),
+            "status": b.status.value,
+            "seat_count": len(b.held_seat_ids or []),
+            "total_amount_minor": b.total_amount_minor,
+            "currency": b.currency,
+            "created_at": b.created_at.isoformat(),
+        }
+        for b, ev, venue in rows
+    ]
 
 
 @router.post(

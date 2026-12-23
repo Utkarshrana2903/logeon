@@ -1,4 +1,6 @@
+import asyncio
 import json
+import random
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -15,6 +17,27 @@ from app.schemas.events import EventResponse, EventSeatMapResponse, LiveSeatItem
 router = APIRouter(prefix="/events", tags=["Events & Seat Map"])
 
 EVENT_CACHE_TTL_SECONDS = 300
+_background_tasks: set[asyncio.Task] = set()
+
+
+@router.get("/catalog", response_model=list[EventResponse])
+async def search_catalog_events(
+    category: str | None = None,
+    q: str | None = None,
+    db: AsyncSession = Depends(get_db),
+) -> list[Event]:
+    stmt = (
+        select(Event)
+        .options(selectinload(Event.venue))
+        .where(Event.status != EventStatus.DRAFT)
+        .order_by(Event.starts_at.asc())
+    )
+    if category:
+        stmt = stmt.where(Event.category == category.upper())
+    if q and q.strip():
+        stmt = stmt.where(Event.title.ilike(f"%{q.strip()}%"))
+    result = await db.execute(stmt)
+    return list(result.scalars().all())
 
 
 @router.get("", response_model=list[EventResponse])
@@ -67,7 +90,6 @@ async def get_event_seats(
     )
     event_seats = list((await db.execute(stmt)).scalars().all())
 
-    # Single batched Redis MGET for all hold keys
     redis = get_redis()
     hold_keys = [f"hold:{event_id}:{es.id}" for es in event_seats]
     hold_values = await redis.mget(hold_keys) if hold_keys else []
@@ -112,3 +134,50 @@ async def get_event_seats(
         booked_count=booked_count,
         seats=live_seats,
     )
+
+
+@router.post("/{event_id}/simulate-rush")
+async def simulate_flash_sale_rush(
+    event_id: UUID,
+    buyers: int = 16,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, object]:
+    buyers = max(4, min(buyers, 30))
+    seats_res = await db.execute(
+        select(EventSeat.id)
+        .where(EventSeat.event_id == event_id, EventSeat.status == EventSeatStatus.AVAILABLE)
+        .limit(80)
+    )
+    candidate_ids = [str(row[0]) for row in seats_res.all()]
+    if not candidate_ids:
+        return {"started": False, "message": "No available seats to simulate"}
+
+    picked = random.sample(candidate_ids, k=min(buyers, len(candidate_ids)))
+    channel = f"channel:event:{event_id}:seats"
+
+    async def _run_rush() -> None:
+        redis = get_redis()
+        held_by_bots: list[str] = []
+        for sid in picked:
+            key = f"hold:{event_id}:{sid}"
+            acquired = await redis.set(key, "sim-bot", nx=True, ex=18)
+            if acquired:
+                held_by_bots.append(sid)
+                await redis.publish(channel, json.dumps({"seat_ids": [sid], "status": "HELD"}))
+            await asyncio.sleep(random.uniform(0.18, 0.45))
+
+        await asyncio.sleep(4.0)
+        for sid in held_by_bots:
+            key = f"hold:{event_id}:{sid}"
+            owner = await redis.get(key)
+            if owner in (b"sim-bot", "sim-bot"):
+                await redis.delete(key)
+                await redis.publish(
+                    channel, json.dumps({"seat_ids": [sid], "status": "AVAILABLE"})
+                )
+            await asyncio.sleep(random.uniform(0.12, 0.3))
+
+    task = asyncio.create_task(_run_rush())
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+    return {"started": True, "simulated_buyers": len(picked)}
