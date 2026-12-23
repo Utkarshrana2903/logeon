@@ -85,6 +85,24 @@ services:
         condition: service_healthy
     command: uv run celery -A app.workers.celery_app worker -B --schedule=/tmp/celerybeat-schedule --loglevel=info
 
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: http://localhost:8000/api/v1
+        NEXT_PUBLIC_BACKEND_ORIGIN: http://localhost:8000
+    container_name: logeon-frontend
+    environment:
+      NODE_ENV: production
+      NEXT_PUBLIC_API_URL: http://localhost:8000/api/v1
+      NEXT_PUBLIC_BACKEND_ORIGIN: http://localhost:8000
+    ports:
+      - "3000:3000"
+    depends_on:
+      backend:
+        condition: service_started
+
 volumes:
   postgres_data:
   redis_data:
