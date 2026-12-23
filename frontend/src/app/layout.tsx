@@ -10,6 +10,7 @@ import { Suspense } from "react";
 import { AuthModal } from "@/components/AuthModal";
 import { Navbar } from "@/components/Navbar";
 import { Providers } from "@/components/Providers";
+import { Toaster } from "@/components/Toaster";
 
 import "./globals.css";
 
@@ -70,6 +71,7 @@ export default function RootLayout({
             <Navbar />
           </Suspense>
           <AuthModal />
+          <Toaster />
           <main>
             <Suspense
               fallback={
