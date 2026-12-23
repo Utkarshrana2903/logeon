@@ -14,6 +14,7 @@ class VenueSummary(BaseModel):
     name: str
     city: str
     total_capacity: int
+    venue_type: str = "ARENA"
     svg_layout_config: dict[str, Any]
 
 
@@ -28,6 +29,14 @@ class EventResponse(BaseModel):
     sale_starts_at: datetime
     status: EventStatus
     queue_enabled: bool
+    category: str = "CONCERT"
+    poster_url: str | None = None
+    backdrop_url: str | None = None
+    rating: float | None = None
+    runtime_mins: int | None = None
+    genres: list[str] = []
+    trailer_key: str | None = None
+    format_label: str | None = None
     venue: VenueSummary
 
 

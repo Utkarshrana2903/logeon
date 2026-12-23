@@ -20,6 +20,7 @@ dependencies = [
     "structlog>=24.4.0",
     "qrcode[pil]>=8.0",
     "reportlab>=4.2.5",
+    "httpx>=0.29.0",
 ]
 
 [dependency-groups]
@@ -39,6 +40,7 @@ target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "ASYNC"]
+ignore = ["B008", "E501", "UP042", "ASYNC240"]
 
 [tool.mypy]
 python_version = "3.12"

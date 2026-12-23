@@ -43,6 +43,9 @@ class User(Base):
 
 class Venue(Base):
     __tablename__ = "venues"
+    venue_type: Mapped[str] = mapped_column(
+        String(20), nullable=False, server_default="ARENA", default="ARENA"
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     organizer_id: Mapped[uuid.UUID] = mapped_column(
@@ -81,6 +84,22 @@ class Seat(Base):
 
 class Event(Base):
     __tablename__ = "events"
+    category: Mapped[str] = mapped_column(
+        String(20), nullable=False, server_default="CONCERT", default="CONCERT", index=True
+    )
+    poster_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    backdrop_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    rating: Mapped[float | None] = mapped_column(Float, nullable=True)
+    runtime_mins: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    genres: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, server_default="[]", default=list
+    )
+    trailer_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    format_label: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    external_source: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    external_id: Mapped[str | None] = mapped_column(
+        String(80), nullable=True, unique=True, index=True
+    )
     __table_args__ = (Index("ix_events_status_starts_at", "status", "starts_at"),)
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
