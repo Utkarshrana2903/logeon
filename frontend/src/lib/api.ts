@@ -14,6 +14,15 @@ export class ApiError extends Error {
   }
 }
 
+type TokenRefreshHandler = () => Promise<string | null>;
+
+let tokenRefreshHandler: TokenRefreshHandler | null = null;
+let inFlightRefresh: Promise<string | null> | null = null;
+
+export function registerTokenRefreshHandler(handler: TokenRefreshHandler): void {
+  tokenRefreshHandler = handler;
+}
+
 export function formatMoney(minorUnits: number, currency = "INR"): string {
   const major = minorUnits / 100;
   if (currency === "INR") {
@@ -38,11 +47,35 @@ export function formatEventDate(iso: string): string {
   }).format(new Date(iso));
 }
 
+export function formatShowtime(iso: string): string {
+  return new Intl.DateTimeFormat("en-IN", {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: true,
+  }).format(new Date(iso));
+}
+
+export function formatShortDay(iso: string): string {
+  return new Intl.DateTimeFormat("en-IN", {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+  }).format(new Date(iso));
+}
+
+export function formatRuntime(mins?: number | null): string | null {
+  if (!mins || mins <= 0) return null;
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return h > 0 ? `${h}h ${m}m` : `${m}m`;
+}
+
 export interface VenueSummary {
   id: string;
   name: string;
   city: string;
   total_capacity: number;
+  venue_type?: "ARENA" | "CINEMA" | string;
   svg_layout_config: Record<string, unknown>;
 }
 
@@ -53,9 +86,25 @@ export interface EventItem {
   currency: string;
   starts_at: string;
   sale_starts_at: string;
-  status: "DRAFT" | "PUBLISHED" | "LIVE" | "SOLD_OUT" | "CANCELLED";
+  status: "DRAFT" | "PUBLISHED" | "FLASH_SALE" | "LIVE" | "SOLD_OUT" | "CANCELLED";
   queue_enabled: boolean;
+  category?: "MOVIE" | "CONCERT" | "SHOW" | string;
+  poster_url?: string | null;
+  backdrop_url?: string | null;
+  rating?: number | null;
+  runtime_mins?: number | null;
+  genres?: string[];
+  trailer_key?: string | null;
+  format_label?: string | null;
   venue: VenueSummary;
+}
+
+export interface CatalogGroup {
+  key: string;
+  primary: EventItem;
+  showtimes: EventItem[];
+  formats: string[];
+  hasFlashSale: boolean;
 }
 
 export interface LiveSeatItem {
@@ -79,6 +128,13 @@ export interface EventSeatMap {
   held_count: number;
   booked_count: number;
   seats: LiveSeatItem[];
+}
+
+export interface UserProfile {
+  id: string;
+  email: string;
+  full_name: string;
+  role: string;
 }
 
 export interface TokenResponse {
@@ -107,6 +163,23 @@ export interface BookingResponse {
   payment_provider_ref: string | null;
   idempotency_key: string;
   expires_at: string;
+  created_at: string;
+}
+
+export interface MyBookingSummary {
+  booking_id: string;
+  event_id: string;
+  event_title: string;
+  category: string;
+  poster_url: string | null;
+  format_label: string | null;
+  venue_name: string;
+  city: string;
+  starts_at: string;
+  status: "PENDING" | "CONFIRMED" | "EXPIRED" | "CANCELLED";
+  seat_count: number;
+  total_amount_minor: number;
+  currency: string;
   created_at: string;
 }
 
@@ -159,35 +232,70 @@ export interface OrganizerEventMetrics {
   tiers: TierMetric[];
 }
 
+async function parseErrorDetail(res: Response): Promise<string> {
+  let detail = `Request failed (${res.status})`;
+  try {
+    const body = (await res.json()) as { detail?: string };
+    if (typeof body.detail === "string") {
+      detail = body.detail;
+    }
+  } catch {
+    // ignore non-JSON error bodies
+  }
+  return detail;
+}
+
 export async function apiFetch<T>(
   path: string,
   options: RequestInit = {},
   token?: string | null
 ): Promise<T> {
-  const headers = new Headers(options.headers);
-  if (!headers.has("Content-Type") && options.body) {
-    headers.set("Content-Type", "application/json");
-  }
-  if (token) {
-    headers.set("Authorization", `Bearer ${token}`);
-  }
+  const buildHeaders = (bearer?: string | null) => {
+    const h = new Headers(options.headers);
+    if (!h.has("Content-Type") && options.body) {
+      h.set("Content-Type", "application/json");
+    }
+    if (bearer) {
+      h.set("Authorization", `Bearer ${bearer}`);
+    }
+    return h;
+  };
 
   const res = await fetch(`${API_BASE_URL}${path}`, {
     ...options,
-    headers,
+    headers: buildHeaders(token),
   });
 
-  if (!res.ok) {
-    let detail = `Request failed (${res.status})`;
-    try {
-      const body = (await res.json()) as { detail?: string };
-      if (typeof body.detail === "string") {
-        detail = body.detail;
-      }
-    } catch {
-      // ignore non-JSON error bodies
+  // Silently refresh expired access tokens once on 401 and replay the request
+  if (
+    res.status === 401 &&
+    token &&
+    !path.startsWith("/auth/") &&
+    tokenRefreshHandler
+  ) {
+    if (!inFlightRefresh) {
+      inFlightRefresh = tokenRefreshHandler().finally(() => {
+        inFlightRefresh = null;
+      });
     }
-    throw new ApiError(res.status, detail);
+
+    const refreshedToken = await inFlightRefresh;
+    if (refreshedToken) {
+      const retryRes = await fetch(`${API_BASE_URL}${path}`, {
+        ...options,
+        headers: buildHeaders(refreshedToken),
+      });
+
+      if (retryRes.ok) {
+        return (await retryRes.json()) as T;
+      }
+
+      throw new ApiError(retryRes.status, await parseErrorDetail(retryRes));
+    }
+  }
+
+  if (!res.ok) {
+    throw new ApiError(res.status, await parseErrorDetail(res));
   }
 
   return (await res.json()) as T;
